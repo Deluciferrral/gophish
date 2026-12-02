@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/dialer"
 	log "github.com/gophish/gophish/logger"
 	"github.com/gophish/gophish/models"
@@ -154,4 +155,31 @@ func (as *Server) ImportSite(w http.ResponseWriter, r *http.Request) {
 	}
 	cs := cloneResponse{HTML: h}
 	JSONResponse(w, cs, http.StatusOK)
+}
+
+// ImportCampaign builds a campaign from a single declarative definition. Any
+// groups, template, landing page or sending profile referenced by the
+// definition that don't exist yet are created; existing ones are reused.
+func (as *Server) ImportCampaign(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusBadRequest)
+		return
+	}
+	d := models.CampaignDefinition{}
+	err := json.NewDecoder(r.Body).Decode(&d)
+	if err != nil {
+		JSONResponse(w, models.Response{Success: false, Message: "Invalid JSON structure"}, http.StatusBadRequest)
+		return
+	}
+	c, err := models.BuildCampaign(&d, ctx.Get(r, "user_id").(int64))
+	if err != nil {
+		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusBadRequest)
+		return
+	}
+	// If the campaign is scheduled to launch immediately, send it to the worker.
+	// Otherwise, the worker will pick it up at the scheduled time
+	if c.Status == models.CampaignInProgress {
+		go as.worker.LaunchCampaign(c)
+	}
+	JSONResponse(w, c, http.StatusCreated)
 }

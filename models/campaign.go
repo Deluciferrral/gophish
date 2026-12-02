@@ -129,6 +129,148 @@ var ErrInvalidSendByDate = errors.New("The launch date must be before the \"send
 // RecipientParameter is the URL parameter that points to the result ID for a recipient.
 const RecipientParameter = "rid"
 
+// CampaignDefinition is a declarative description of a campaign. It bundles the
+// campaign's metadata together with the definitions of every group, template,
+// landing page and sending profile the campaign needs, so that a complete
+// campaign can be built from a single document.
+//
+// Each dependency is referenced by name. If a dependency with that name already
+// exists for the user, it is reused. Otherwise it is created from the details
+// provided in the definition.
+type CampaignDefinition struct {
+	Name       string    `json:"name"`
+	LaunchDate time.Time `json:"launch_date"`
+	SendByDate time.Time `json:"send_by_date"`
+	URL        string    `json:"url"`
+	Groups     []Group   `json:"groups"`
+	Template   Template  `json:"template"`
+	Page       Page      `json:"page"`
+	SMTP       SMTP      `json:"smtp"`
+}
+
+// Validate checks that the definition has the minimum information needed to
+// build a campaign.
+func (d *CampaignDefinition) Validate() error {
+	c := Campaign{
+		Name:       d.Name,
+		LaunchDate: d.LaunchDate,
+		SendByDate: d.SendByDate,
+		Groups:     d.Groups,
+		Template:   d.Template,
+		Page:       d.Page,
+		SMTP:       d.SMTP,
+	}
+	return c.Validate()
+}
+
+// BuildCampaign creates any groups, template, landing page and sending profile
+// described by the definition that don't exist yet, then inserts the campaign
+// itself. The returned campaign is ready to be launched.
+func BuildCampaign(d *CampaignDefinition, uid int64) (Campaign, error) {
+	c := Campaign{}
+	if err := d.Validate(); err != nil {
+		return c, err
+	}
+	now := time.Now().UTC()
+	// Make sure all the groups exist, creating the ones that don't.
+	groups := make([]Group, 0, len(d.Groups))
+	for _, g := range d.Groups {
+		existing, err := GetGroupByName(g.Name, uid)
+		switch {
+		case err == gorm.ErrRecordNotFound:
+			ng := Group{
+				Name:         g.Name,
+				UserId:       uid,
+				ModifiedDate: now,
+				Targets:      g.Targets,
+			}
+			if err = PostGroup(&ng); err != nil {
+				log.WithFields(logrus.Fields{
+					"group": g.Name,
+				}).Error("error creating group from campaign definition")
+				return c, err
+			}
+			existing = ng
+		case err != nil:
+			log.Error(err)
+			return c, err
+		}
+		groups = append(groups, existing)
+	}
+	// Make sure the template exists, creating it if needed.
+	t, err := GetTemplateByName(d.Template.Name, uid)
+	if err == gorm.ErrRecordNotFound {
+		nt := d.Template
+		nt.Id = 0
+		nt.UserId = uid
+		nt.ModifiedDate = now
+		if err = PostTemplate(&nt); err != nil {
+			log.WithFields(logrus.Fields{
+				"template": d.Template.Name,
+			}).Error("error creating template from campaign definition")
+			return c, err
+		}
+		t = nt
+	} else if err != nil {
+		log.Error(err)
+		return c, err
+	}
+	// Make sure the landing page exists, creating it if needed.
+	p, err := GetPageByName(d.Page.Name, uid)
+	if err == gorm.ErrRecordNotFound {
+		np := d.Page
+		np.Id = 0
+		np.UserId = uid
+		np.ModifiedDate = now
+		if err = PostPage(&np); err != nil {
+			log.WithFields(logrus.Fields{
+				"page": d.Page.Name,
+			}).Error("error creating page from campaign definition")
+			return c, err
+		}
+		p = np
+	} else if err != nil {
+		log.Error(err)
+		return c, err
+	}
+	// Make sure the sending profile exists, creating it if needed.
+	s, err := GetSMTPByName(d.SMTP.Name, uid)
+	if err == gorm.ErrRecordNotFound {
+		ns := d.SMTP
+		ns.Id = 0
+		ns.UserId = uid
+		ns.ModifiedDate = now
+		if err = PostSMTP(&ns); err != nil {
+			log.WithFields(logrus.Fields{
+				"smtp": d.SMTP.Name,
+			}).Error("error creating sending profile from campaign definition")
+			return c, err
+		}
+		s = ns
+	} else if err != nil {
+		log.Error(err)
+		return c, err
+	}
+	c = Campaign{
+		Name:       d.Name,
+		LaunchDate: d.LaunchDate,
+		SendByDate: d.SendByDate,
+		URL:        d.URL,
+		Groups:     groups,
+		Template:   t,
+		Page:       p,
+		SMTP:       s,
+	}
+	err = PostCampaign(&c, uid)
+	if err != nil {
+		log.WithFields(logrus.Fields{
+			"campaign": d.Name,
+		}).Error("error building campaign from definition")
+		return c, err
+	}
+	return c, nil
+}
+
 // Validate checks to make sure there are no invalid fields in a submitted campaign
 func (c *Campaign) Validate() error {
 	switch {

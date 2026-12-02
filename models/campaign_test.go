@@ -145,6 +145,83 @@ func (s *ModelsSuite) TestCompleteCampaignAlsoDeletesMailLogs(c *check.C) {
 	c.Assert(len(ms), check.Equals, 0)
 }
 
+func (s *ModelsSuite) TestBuildCampaign(c *check.C) {
+	d := CampaignDefinition{
+		Name: "Built Campaign",
+		Groups: []Group{
+			{
+				Name: "Built Group",
+				Targets: []Target{
+					{BaseRecipient: BaseRecipient{Email: "built@example.com", FirstName: "Built", LastName: "Target"}},
+				},
+			},
+		},
+		Template: Template{
+			Name:    "Built Template",
+			Subject: "Built Subject",
+			Text:    "Built Text",
+			HTML:    "<html>Built</html>",
+		},
+		Page: Page{
+			Name: "Built Page",
+			HTML: "<html>Built</html>",
+		},
+		SMTP: SMTP{
+			Name:        "Built SMTP",
+			Host:        "example.com",
+			FromAddress: "test@test.com",
+		},
+	}
+	campaign, err := BuildCampaign(&d, 1)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(campaign.Id, check.Not(check.Equals), int64(0))
+	c.Assert(len(campaign.Groups), check.Equals, 1)
+	c.Assert(len(campaign.Results), check.Equals, 1)
+
+	// The dependencies should have been created for us
+	g, err := GetGroupByName("Built Group", 1)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(len(g.Targets), check.Equals, 1)
+	t, err := GetTemplateByName("Built Template", 1)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(t.Subject, check.Equals, "Built Subject")
+	p, err := GetPageByName("Built Page", 1)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(p.Name, check.Equals, "Built Page")
+	sm, err := GetSMTPByName("Built SMTP", 1)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(sm.FromAddress, check.Equals, "test@test.com")
+
+	// Building a second campaign from the same definition should reuse the
+	// existing dependencies rather than failing.
+	second, err := BuildCampaign(&d, 1)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(second.Id, check.Not(check.Equals), campaign.Id)
+	c.Assert(second.TemplateId, check.Equals, campaign.TemplateId)
+	c.Assert(second.PageId, check.Equals, campaign.PageId)
+	c.Assert(second.SMTPId, check.Equals, campaign.SMTPId)
+}
+
+func (s *ModelsSuite) TestBuildCampaignMissingDetails(c *check.C) {
+	// A campaign with no name can't be built
+	d := CampaignDefinition{}
+	_, err := BuildCampaign(&d, 1)
+	c.Assert(err, check.Equals, ErrCampaignNameNotSpecified)
+
+	// A campaign with no groups can't be built
+	d.Name = "No Groups"
+	_, err = BuildCampaign(&d, 1)
+	c.Assert(err, check.Equals, ErrGroupNotSpecified)
+
+	// A new group in the definition must have at least one target
+	d.Groups = []Group{{Name: "Empty Group"}}
+	d.Template.Name = "Built Template"
+	d.Page.Name = "Built Page"
+	d.SMTP.Name = "Built SMTP"
+	_, err = BuildCampaign(&d, 1)
+	c.Assert(err, check.Equals, ErrNoTargetsSpecified)
+}
+
 func (s *ModelsSuite) TestCampaignGetResults(c *check.C) {
 	campaign := s.createCampaign(c)
 	got, err := GetCampaign(campaign.Id, campaign.UserId)
